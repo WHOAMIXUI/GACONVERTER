@@ -32,6 +32,13 @@
         ::-webkit-scrollbar-thumb:hover { background: var(--dobah-orange); }
         @media (max-width: 640px) { #tab-nav { flex-wrap: nowrap; overflow-x: auto; padding-bottom: 2px; } }
         @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+        /* Geser urutan baris item */
+        .row-handle { touch-action: none; cursor: grab; user-select: none; -webkit-user-select: none; display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 28px; border-radius: 6px; color: #b89a78; background: transparent; border: 0; }
+        .row-handle:hover { color: var(--dobah-brown); background: #fff1da; }
+        .row-handle:active { cursor: grabbing; }
+        #items-table-body tr { transition: background .15s; }
+        #items-table-body tr.is-dragging { position: relative; z-index: 20; background: #fff7ea; box-shadow: 0 10px 24px -8px rgba(160,104,53,.5); transition: none; }
+        body.row-dragging, body.row-dragging * { cursor: grabbing !important; user-select: none !important; -webkit-user-select: none !important; }
     </style>
 <style>
 #tab-file-tools{--c:#a06835}
@@ -1205,7 +1212,7 @@ window.dobahImport = async function (inp) {
                         <table class="w-full text-left text-xs">
                             <thead class="bg-slate-100 text-slate-600 font-semibold uppercase">
                                 <tr>
-                                    <th class="p-3 w-10 text-center">#</th>
+                                    <th class="p-3 w-16 text-center">#</th>
                                     <th class="p-3">Rincian Barang / Jasa</th>
                                     <th class="p-3 w-24">QTY</th>
                                     <th class="p-3 w-36">Harga Satuan (Rp)</th>
@@ -1867,7 +1874,12 @@ window.dobahImport = async function (inp) {
             const attachmentName = itemData ? (itemData.attachmentName || '') : '';
 
             row.innerHTML = `
-                <td class="p-2 text-center text-slate-400 row-number"></td>
+                <td class="p-2 text-center text-slate-400 row-number">
+                    <div class="flex items-center justify-center gap-0.5">
+                        <button type="button" class="row-handle" title="Geser untuk memindah urutan (atau tekan panah atas/bawah)" aria-label="Geser baris"><i class="fa-solid fa-grip-vertical"></i></button>
+                        <span class="row-num-text w-4 text-center"></span>
+                    </div>
+                </td>
                 <td class="p-2">
                     <input type="text" required placeholder="Deskripsi barang / jasa" value="${escapeHtml(desc)}" class="w-full px-2.5 py-1.5 border rounded text-xs focus:ring-1 focus:ring-brand-500 item-desc">
                 </td>
@@ -1911,7 +1923,7 @@ window.dobahImport = async function (inp) {
         function updateRowNumbers() {
             const rows = document.querySelectorAll('#items-table-body tr');
             rows.forEach((r, idx) => {
-                r.querySelector('.row-number').innerText = idx + 1;
+                r.querySelector('.row-num-text').innerText = idx + 1;
             });
         }
 
@@ -2151,6 +2163,104 @@ window.dobahImport = async function (inp) {
             showToast(`Mengedit pengajuan ${r.reqNo}`, "success");
         }
 
+        // Duplikat pengajuan: salin ke form baru (nomor baru, tanggal hari ini, status Menunggu), bisa diedit dulu
+        async function duplicateRequisition(id) {
+            const r = await hydrateRequisition(id);
+            if (!r) { showToast("Data pengajuan tidak ditemukan!", "error"); return; }
+
+            resetRequisitionForm();           // mode "baru" (req-id kosong) + nomor REQ baru
+            switchTab('new-requisition');
+
+            document.getElementById('req-form-title').innerText = `Duplikat dari: ${r.reqNo}`;
+            document.getElementById('req-vendor-select').value = r.vendorId || '';
+            document.getElementById('req-payment-method').value = r.paymentMethod || 'Transfer Bank';
+            document.getElementById('req-subject').value = r.subject || '';
+            document.getElementById('req-bank-info').value = r.vendorBankInfo || '';
+            document.getElementById('tax-ppn-check').checked = !!r.isPpn;
+            document.getElementById('tax-pph23-check').checked = !!r.isPph23;
+
+            document.getElementById('items-table-body').innerHTML = '';
+            itemCounter = 0;
+            if (r.items && r.items.length) r.items.forEach(item => addItemRow(item)); else addItemRow();
+            calculateFormTotals();
+            showToast(`Pengajuan ${r.reqNo} diduplikat. Periksa lalu klik "Kirim Pengajuan".`);
+        }
+
+        // Geser urutan baris item (mouse, sentuh, dan keyboard)
+        (function initRowDrag() {
+            const tbody = document.getElementById('items-table-body');
+            if (!tbody) return;
+            let row = null, grab = 0, lastY = 0, raf = 0, pid = null, handleEl = null;
+
+            const place = () => {
+                if (!row) return;
+                // pindahkan baris bila pusatnya melewati tengah baris tetangga
+                let prev = row.previousElementSibling, next = row.nextElementSibling;
+                while (prev) {
+                    const b = prev.getBoundingClientRect();
+                    if (lastY < b.top + b.height / 2) { tbody.insertBefore(row, prev); prev = row.previousElementSibling; } else break;
+                }
+                while (next) {
+                    const b = next.getBoundingClientRect();
+                    if (lastY > b.top + b.height / 2) { tbody.insertBefore(row, next.nextElementSibling); next = row.nextElementSibling; } else break;
+                }
+                // baris mengikuti jari/kursor
+                row.style.transform = 'none';
+                const natural = row.getBoundingClientRect().top;
+                row.style.transform = `translateY(${lastY - grab - natural}px)`;
+            };
+            const autoScroll = () => {
+                if (!row) return;
+                const edge = 70, vh = window.innerHeight;
+                let dy = 0;
+                if (lastY < edge) dy = -Math.ceil((edge - lastY) / 5);
+                else if (lastY > vh - edge) dy = Math.ceil((lastY - (vh - edge)) / 5);
+                if (dy) { window.scrollBy(0, dy); place(); }
+                raf = requestAnimationFrame(autoScroll);
+            };
+            const end = () => {
+                if (!row) return;
+                cancelAnimationFrame(raf);
+                row.classList.remove('is-dragging');
+                row.style.transform = '';
+                document.body.classList.remove('row-dragging');
+                try { tbody.releasePointerCapture(pid); } catch (e) {}
+                row = null; handleEl = null; pid = null;
+                updateRowNumbers();
+            };
+
+            tbody.addEventListener('pointerdown', e => {
+                const h = e.target.closest('.row-handle');
+                if (!h || (e.pointerType === 'mouse' && e.button !== 0)) return;
+                e.preventDefault();
+                row = h.closest('tr'); handleEl = h; pid = e.pointerId;
+                grab = e.clientY - row.getBoundingClientRect().top;
+                lastY = e.clientY;
+                tbody.setPointerCapture(pid);   // capture di tbody (tidak ikut berpindah saat baris dipindah)
+                row.classList.add('is-dragging');
+                document.body.classList.add('row-dragging');
+                raf = requestAnimationFrame(autoScroll);
+            });
+            tbody.addEventListener('pointermove', e => {
+                if (!row || e.pointerId !== pid) return;
+                lastY = e.clientY;
+                place();
+            });
+            ['pointerup', 'pointercancel', 'lostpointercapture'].forEach(t => tbody.addEventListener(t, e => { if (row && e.pointerId === pid) end(); }));
+
+            // Keyboard: fokus ke handle lalu tekan panah atas/bawah
+            tbody.addEventListener('keydown', e => {
+                const h = e.target.closest('.row-handle');
+                if (!h || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return;
+                e.preventDefault();
+                const tr = h.closest('tr');
+                if (e.key === 'ArrowUp' && tr.previousElementSibling) tbody.insertBefore(tr, tr.previousElementSibling);
+                else if (e.key === 'ArrowDown' && tr.nextElementSibling) tbody.insertBefore(tr, tr.nextElementSibling.nextElementSibling);
+                updateRowNumbers();
+                h.focus();
+            });
+        })();
+
         // Reset Requisition Form to default "New Requisition" mode
         function resetRequisitionForm() {
             document.getElementById('requisition-form').reset();
@@ -2209,6 +2319,7 @@ window.dobahImport = async function (inp) {
                         <td class="p-3.5 text-center">
                             <div class="flex items-center justify-center space-x-1">
                                 <button onclick="viewDetail('${r.id}')" title="Detail Pengajuan" class="p-1.5 rounded text-slate-500 hover:text-brand-600 hover:bg-slate-100"><i class="fa-solid fa-eye"></i></button>
+                                <button onclick="duplicateRequisition('${r.id}')" title="Duplikat Pengajuan" class="p-1.5 rounded text-slate-500 hover:text-brand-600 hover:bg-slate-100"><i class="fa-solid fa-copy"></i></button>
                                 <button onclick="editRequisition('${r.id}')" title="Edit Pengajuan" class="p-1.5 rounded text-slate-500 hover:text-brand-600 hover:bg-slate-100"><i class="fa-solid fa-pen-to-square"></i></button>
                                 <button onclick="openStatusModal('${r.id}')" title="Ubah Status" class="p-1.5 rounded text-slate-500 hover:text-amber-600 hover:bg-slate-100"><i class="fa-solid fa-list-check"></i></button>
                                 <button onclick="printVoucherPDF('${r.id}')" title="Cetak Voucher" class="p-1.5 rounded text-slate-500 hover:text-emerald-600 hover:bg-slate-100"><i class="fa-solid fa-print"></i></button>
