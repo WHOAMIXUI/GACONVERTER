@@ -4017,10 +4017,11 @@ function detailCols(a) {
         { h: 'Luas (m\u00B2)', w: 16, a: 'right' }, { h: 'Kondisi', w: 22 }, { h: 'Dok. Legal', w: 18 }, { h: 'Status', w: 24 }];
 }
 
-function itemNotes(a) {
+function itemNotes(a, photos, withPhotos) {
     var cl = condList(a.type), out = [];
     itemsOf(a).forEach(function (x, i) {
-        if (!(isTemuan(x) || x.note || x.recommendation || x.condition === 'rusak_ringan' || x.condition === 'rusak_sedang')) return;
+        var imgs = withPhotos ? (x.photos || []).filter(function (pid) { return photos && photos[pid]; }).map(function (pid) { return photos[pid]; }) : [];
+        if (!(isTemuan(x) || x.note || x.recommendation || x.condition === 'rusak_ringan' || x.condition === 'rusak_sedang' || imgs.length)) return;
         var head = (i + 1) + '. ' + (x.name || '-') + (x.code ? ' (' + x.code + ')' : '') + '  |  Status: ' + lab(STATUS, x.status || 'sesuai') +
             (x.condition ? '  |  Kondisi: ' + lab(cl, x.condition) : '') + (x.priority ? '  |  Prioritas: ' + lab(PRIO, x.priority) : '');
         var lines = [];
@@ -4032,7 +4033,8 @@ function itemNotes(a) {
         }
         if (x.note) lines.push('Temuan: ' + x.note);
         if (x.recommendation) lines.push('Rekomendasi: ' + x.recommendation);
-        out.push({ head: head, lines: lines });
+        if (!lines.length && imgs.length) lines.push('Tidak ada catatan temuan.');
+        out.push({ head: head, lines: lines, photos: imgs });
     });
     return out;
 }
@@ -4054,28 +4056,32 @@ function signBlock(doc, y, a) {
     return y + 44;
 }
 
-async function photoAppendix(doc, a, photos) {
-    var entries = [];
-    itemsOf(a).forEach(function (x, i) {
-        (x.photos || []).forEach(function (pid) {
-            if (photos[pid]) entries.push({ cap: (i + 1) + '. ' + (x.name || '-') + (x.code ? ' (' + x.code + ')' : ''), data: photos[pid] });
-        });
-    });
-    if (!entries.length) return;
-    doc.addPage();
-    var y = runHead(doc, a); y = band(doc, y, 'LAMPIRAN FOTO DOKUMENTASI', a);
-    var bw = (CW - 6) / 2, bh = 64;
-    for (var k = 0; k < entries.length; k += 2) {
-        y = ensure(doc, y, bh + 12, a);
-        for (var j = 0; j < 2 && k + j < entries.length; j++) {
-            var e = entries[k + j], x = ML + j * (bw + 6);
+// Foto dokumentasi ditaruh tepat di bawah catatan temuan & rekomendasi item yang bersangkutan
+async function itemPhotos(doc, y, photos, a) {
+    var x0 = ML + 4, gap = 4, bw = (CW - 4 - gap) / 2, bh = 56;
+    y = ensure(doc, y, bh + 12, a);
+    doc.setFont('helvetica', 'bold'); doc.setFontSize(8.5); doc.setTextColor(90, 60, 30);
+    doc.text('Foto Dokumentasi:', x0, y + 3);
+    y += 5;
+    for (var k = 0; k < photos.length; k += 2) {
+        y = ensure(doc, y, bh + 7, a);
+        for (var j = 0; j < 2 && k + j < photos.length; j++) {
+            var x = x0 + j * (bw + gap);
             doc.setDrawColor(222, 210, 190); doc.setLineWidth(0.2); doc.rect(x, y, bw, bh);
-            try { await addImageFit(doc, e.data, x + 1, y + 1, bw - 2, bh - 2); } catch (err) { /* lewati foto rusak */ }
-            doc.setFont('helvetica', 'normal'); doc.setFontSize(8); doc.setTextColor(70, 70, 70);
-            doc.text(doc.splitTextToSize(e.cap, bw).slice(0, 2), x, y + bh + 4);
+            try {
+                // foto proporsional & diletakkan di tengah kotak
+                var pr = doc.getImageProperties(photos[k + j]), rt = Math.min((bw - 2) / pr.width, (bh - 2) / pr.height);
+                var iw = pr.width * rt, ih = pr.height * rt;
+                doc.addImage(photos[k + j], /^data:image\/png/i.test(photos[k + j]) ? 'PNG' : 'JPEG', x + 1 + ((bw - 2) - iw) / 2, y + 1 + ((bh - 2) - ih) / 2, iw, ih);
+            } catch (err) {
+                try { await addImageFit(doc, photos[k + j], x + 1, y + 1, bw - 2, bh - 2); } catch (err2) { /* lewati foto rusak */ }
+            }
+            doc.setFont('helvetica', 'normal'); doc.setFontSize(7.5); doc.setTextColor(100, 100, 100);
+            doc.text('Foto ' + (k + j + 1), x, y + bh + 3.5);
         }
-        y += bh + 12;
+        y += bh + 7;
     }
+    return y;
 }
 
 async function makePdf(a, photos, withPhotos) {
@@ -4117,22 +4123,23 @@ async function makePdf(a, photos, withPhotos) {
     if (dr.length) y = table(doc, y, detailCols(a), dr, a);
     else y = para(doc, y, 'Tidak ada item yang dicatat.', a);
 
-    var notes = itemNotes(a);
+    var notes = itemNotes(a, photos || {}, withPhotos);
     if (notes.length) {
         y = band(doc, y, nx() + 'CATATAN TEMUAN & REKOMENDASI PER ITEM', a, 40);
-        notes.forEach(function (n) {
+        for (var ni = 0; ni < notes.length; ni++) {
+            var n = notes[ni];
             y = ensure(doc, y, 16, a);
             y = para(doc, y, n.head, a, { bold: true, fs: 9, gap: 0.5, color: [90, 60, 30] });
             n.lines.forEach(function (l) { y = para(doc, y, l, a, { fs: 9, x: ML + 4, w: CW - 4, gap: 0.5 }); });
+            if (n.photos.length) y = await itemPhotos(doc, y, n.photos, a);
             y += 2.5;
-        });
+        }
     }
 
     if (a.conclusion) { y = band(doc, y, nx() + 'KESIMPULAN', a); y = para(doc, y, a.conclusion, a); y += 2; }
     if (a.recommendation) { y = band(doc, y, nx() + 'REKOMENDASI UMUM', a); y = para(doc, y, a.recommendation, a); y += 2; }
 
     y += 6; signBlock(doc, y, a);
-    if (withPhotos) await photoAppendix(doc, a, photos || {});
 
     var n = doc.getNumberOfPages();
     for (var i = 1; i <= n; i++) {
