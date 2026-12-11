@@ -4041,7 +4041,6 @@ function itemNotes(a, photos, withPhotos) {
 }
 
 function signBlock(doc, y, a) {
-    y = ensure(doc, y, 58, a);
     doc.setFont('helvetica', 'normal'); doc.setFontSize(9); doc.setTextColor(60, 60, 60);
     doc.text('Dibuat pada tanggal ' + fmtDate(a.date), ML + CW, y, { align: 'right' });
     y += 7;
@@ -4140,7 +4139,10 @@ async function makePdf(a, photos, withPhotos) {
     if (a.conclusion) { y = band(doc, y, nx() + 'KESIMPULAN', a); y = para(doc, y, a.conclusion, a); y += 2; }
     if (a.recommendation) { y = band(doc, y, nx() + 'REKOMENDASI UMUM', a); y = para(doc, y, a.recommendation, a); y += 2; }
 
-    y += 6; signBlock(doc, y, a);
+    // Tanda tangan selalu di bagian paling bawah halaman terakhir
+    var signY = BOT - 52;
+    if (y > signY - 4) { doc.addPage(); runHead(doc, a); }
+    signBlock(doc, signY, a);
 
     var n = doc.getNumberOfPages();
     for (var i = 1; i <= n; i++) {
