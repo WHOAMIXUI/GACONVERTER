@@ -4025,6 +4025,7 @@ function itemNotes(a, photos, withPhotos) {
         var head = (i + 1) + '. ' + (x.name || '-') + (x.code ? ' (' + x.code + ')' : '') + '  |  Status: ' + lab(STATUS, x.status || 'sesuai') +
             (x.condition ? '  |  Kondisi: ' + lab(cl, x.condition) : '') + (x.priority ? '  |  Prioritas: ' + lab(PRIO, x.priority) : '');
         var lines = [];
+        if (x.location) lines.push('Lokasi / Ruangan: ' + x.location);
         if (a.type === 'bangunan' && x.comps) {
             var bad = COMPS.filter(function (c) { return x.comps[c[0]] === 'rusak_ringan' || x.comps[c[0]] === 'rusak_berat'; })
                 .map(function (c) { return c[1].replace(/ \(.*\)/, '') + ' (' + lab(COMP_OPT, x.comps[c[0]]).toLowerCase() + ')'; });
